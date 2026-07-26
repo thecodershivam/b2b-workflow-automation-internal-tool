@@ -1,0 +1,129 @@
+# ─── Dependencies ────────────────────────────────────────────────────────────
+node_modules/
+.pnp
+.pnp.js
+jspm_packages/
+
+# ─── Build output ────────────────────────────────────────────────────────────
+dist/
+dist-ssr/
+build/
+out/
+.output/
+.vite/
+*.tgz
+
+# ─── Environment / secrets ───────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+gcp-*.json
+client_secret*.json
+token.json
+secrets.*
+
+# ─── Databases (may contain candidate / client records) ──────────────────────
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.db-[0-9]*
+prisma/dev.db*
+prisma/*.db
+backend/prisma/migrations/dev/
+
+# ─── Private data: resumes, uploads, exports, outreach lists ─────────────────
+# NOTE: these are anchored (leading /) on purpose. A bare `data/` would also
+# match webapp/src/data/ and backend/src/data/, which hold committed public
+# reference lists — and a `!` negation cannot rescue files inside an excluded
+# directory, so the build would break.
+/data/
+/backend/data/
+/webapp/data/
+/uploads/
+/backend/uploads/
+/exports/
+resumes/
+attachments/
+*.csv
+*.xlsx
+*.xls
+
+# ─── Logs ────────────────────────────────────────────────────────────────────
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+server.log
+studio.log
+report.[0-9]*.json
+
+# ─── Caches ──────────────────────────────────────────────────────────────────
+.cache/
+.parcel-cache/
+.eslintcache
+*.tsbuildinfo
+.turbo/
+.npm/
+coverage/
+*.lcov
+
+# ─── Prisma generated client ─────────────────────────────────────────────────
+generated/
+backend/generated/
+**/generated/prisma/
+
+# ─── Editor / IDE ────────────────────────────────────────────────────────────
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+*~
+
+# ─── OS files ────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ─── Archives / zip-extraction leftovers ─────────────────────────────────────
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+__MACOSX/
+*.orig
+*.rej
+*.bak
+
+# ─── Scratch / private notes ─────────────────────────────────────────────────
+scratch/
+tmp/
+temp/
+notes/
+private/
+NOTES.md
+TODO.local.md
+changelog.txt

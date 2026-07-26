@@ -1,0 +1,565 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============= AUTH MODELS (Better Auth) =============
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  role          String    @default("csm") // "admin" | "csm"
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+
+  assignedClients Client[] @relation("ClientCSM")
+  activities      Activity[]
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+// ============= CSM TOOL MODELS =============
+
+model Client {
+  id              String   @id @default(cuid())
+  publicSlug      String   @unique @default(cuid()) // for public client dashboard
+  fullName        String
+  email           String
+  phone           String?
+  whatsapp        String?
+  currentRole     String?
+  currentCompany  String?
+  yearsExperience Int?
+  location        String?
+  linkedinUrl     String?
+  gmailEmail      String?  // gmail used for outreach
+  gmailAppPassword String? // app password (stored encrypted in production)
+
+  // Onboarding & status
+  status          String   @default("onboarding") // onboarding | active | paused | completed
+  packageType     String?  @default("30-day-sprint")
+  tier            String   @default("standard") // standard | premium — gates premium features (Phase 1+)
+  startDate       DateTime?
+  endDate         DateTime?
+
+  // Original CV
+  employmentStatus String?  // "employed" | "unemployed"
+  currentCtc       Float?   // Current or Last CTC in LPA
+
+  originalCvText  String?
+  originalCvUrl   String?
+
+  // Parsed CV data (JSON)
+  parsedCv        String?  // JSON string of parsed CV
+
+  // Job preferences (JSON)
+  targetRoles     String?  // JSON: ["Product Manager", "Sr PM"]
+  targetIndustries String? // JSON: ["SaaS", "Fintech"]
+  targetLocations String?  // JSON: ["Bangalore", "Remote"]
+  targetCompanies String?  // JSON: company names
+  blockedCompanies String? // JSON: companies to exclude
+  skills          String?  // JSON: standalone skills list
+  employmentType  String?  // JSON: ["full-time","part-time","contract"]
+  seniority       String?  // entry | mid | senior | staff | principal
+  minSalaryLpa    Float?
+  maxSalaryLpa    Float?
+  workMode        String?  // remote | hybrid | onsite | any
+  noticePeriod    String?
+  notes           String?  // free-form CSM notes
+
+  // Assignment
+  assignedCsmId   String?
+  assignedCsm     User?    @relation("ClientCSM", fields: [assignedCsmId], references: [id])
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  cvVariants      CvVariant[]
+  jobs            JobMatch[]
+  outreaches      Outreach[]
+  linkedinAudits  LinkedinAudit[]
+  linkedinReports LinkedinReport[]
+  activities      Activity[]
+  reports         DailyReport[]
+  scanRuns        JobScanRun[] @relation("ClientScanRuns")
+  gmails          ClientGmail[]
+  linkedinTasks   LinkedinTask[]
+  weeklyReports   WeeklyReport[]
+}
+
+// ============= PREMIUM TIER — MULTI-TOUCH CADENCES =============
+
+// A cadence is a templated outreach sequence (email + LinkedIn) over N days.
+// Built-ins are seeded on boot; CSMs can also create custom client-scoped cadences.
+model Cadence {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  audience    String   @default("executive") // "executive" | "hiring_manager" | "founder_director"
+  totalDays   Int      @default(21)
+  // Steps stored as JSON: [{ stepNumber, dayOffset, channel, subjectTemplate, bodyTemplate, hint }]
+  steps       String
+  version     Int      @default(1)
+  isBuiltIn   Boolean  @default(false)
+  clientId    String?  // null = global / built-in
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  enrollments CadenceEnrollment[]
+
+  @@unique([name, clientId])
+}
+
+// Applies a cadence to a single campaign company. One enrollment per company
+// keeps the model simple — re-enrolling deletes the old one.
+model CadenceEnrollment {
+  id                  String   @id @default(cuid())
+  cadenceId           String
+  cadence             Cadence  @relation(fields: [cadenceId], references: [id], onDelete: Cascade)
+  // Phase 0: decoupled from the (deleted) campaign system. Phase 3 will add a
+  // jobMatchId relation to attach cadences to jobs. Kept as a loose optional id
+  // for now so existing code compiles.
+  campaignCompanyId   String?  @unique
+  clientId            String   // denormalized for "today's touches across this client" queries
+  startedAt           DateTime @default(now())
+  status              String   @default("active") // active | paused | completed | abandoned
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  touches             CadenceTouch[]
+
+  @@index([clientId, status])
+}
+
+// One instance of a cadence step on an enrollment. Pre-generated when the
+// enrollment is created using the cadence template + startedAt + step.dayOffset.
+model CadenceTouch {
+  id              String   @id @default(cuid())
+  enrollmentId    String
+  enrollment      CadenceEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+
+  stepNumber      Int      // 1-indexed position in the cadence
+  channel         String   // "email" | "linkedin_connect" | "linkedin_message"
+  subjectTemplate String?
+  bodyTemplate    String
+
+  scheduledFor    DateTime
+  status          String   @default("pending") // pending | sent | skipped | replied
+  sentAt          DateTime?
+  notes           String?
+
+  outreachId      String?  // optional link to Outreach row when a touch is sent
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([scheduledFor, status])
+  @@index([enrollmentId, stepNumber])
+}
+
+model ClientGmail {
+  id          String    @id @default(cuid())
+  clientId    String
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  email       String
+  appPassword String
+  label       String?
+  isDefault   Boolean   @default(false)
+  verifiedAt  DateTime?
+  lastInboxScanAt DateTime? // last time we scanned this inbox for replies (Phase 2)
+  createdAt   DateTime  @default(now())
+
+  @@unique([clientId, email])
+}
+
+model CvVariant {
+  id            String   @id @default(cuid())
+  clientId      String
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  variantName   String   // "Product Leadership", "Tech-focused", "Startup", "Enterprise"
+  targetRole    String
+  cvContent     String   // full CV text/markdown
+  structuredCv  String?  // JSON: structured CV sections for PDF rendering
+  atsScore      Int?     // 0-100
+  highlights    String?  // JSON array of strengths
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model JobMatch {
+  id              String   @id @default(cuid())
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  // Job basics
+  jobTitle        String
+  company         String
+  companyDomain   String?  // resolved real domain (e.g. e2m-solutions.com), cached via Serper
+  location        String?
+  jobUrl          String?
+  jobDescription  String?
+  salaryRange     String?
+  postedAt        DateTime?
+  source          String?  // linkedin | naukri | apify | manual | csv_upload
+  companyLogo     String?  // URL to company logo (populated by CSV import)
+  scheduledDate   DateTime?
+
+  // Scoring (blended displayed value + components)
+  matchScore      Int?     // 0-100 — blended/displayed score (sort key)
+  matchReason     String?  // why it's a match (keyword breakdown + optional AI rationale)
+  keywordScore    Int?     // 0-100 — raw deterministic score
+  aiScore         Int?     // 0-100 — AI re-rank score (null if AI re-rank skipped)
+
+  // Status
+  status          String   @default("new") // new | shortlisted | applied | followed_up | rejected | interviewing | offer
+
+  // Decision makers (JSON array)
+  decisionMakers  String?  // JSON: [{name, title, email, linkedin}]
+
+  // Generated email
+  emailSubject    String?
+  emailBody       String?
+
+  isAiGenerated   Boolean  @default(false)
+  scanRunId       String?
+  scanRun         JobScanRun? @relation(fields: [scanRunId], references: [id], onDelete: SetNull)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  outreaches      Outreach[]
+  linkedinTasks   LinkedinTask[]
+}
+
+model Outreach {
+  id              String   @id @default(cuid())
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  jobMatchId      String?
+  jobMatch        JobMatch? @relation(fields: [jobMatchId], references: [id], onDelete: SetNull)
+
+  channel         String   // email | linkedin_connect | linkedin_message | whatsapp | referral_ask
+  targetName      String
+  targetTitle     String?
+  targetCompany   String?
+  targetEmail     String?
+  targetLinkedin  String?
+
+  subject         String?
+  message         String   // the message body
+
+  status          String   @default("queued") // queued | sent | replied | bounced | scheduled
+  scheduledFor    DateTime?
+  sentAt          DateTime?
+  repliedAt       DateTime?
+
+  // Reply detection (Phase 2). Populated by the IMAP inbox scan.
+  replyCategory   String?  // interested | not_now | not_interested | auto_reply | unclear
+  replySnippet    String?  // first ~600 chars of the reply body
+  replyMessageId  String?  // IMAP Message-ID of the matched reply (dedupes re-scans)
+  replyHandled    Boolean  @default(false) // CSM has actioned this reply
+
+  followUpOf      String?  // id of original outreach if this is a follow-up
+  followUpNumber  Int      @default(0) // 0 = original, 1 = first follow-up, 2 = second
+
+  notes           String?
+
+  attachmentName  String?  // filename of attached CV
+  attachmentData  String?  // base64-encoded file content
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ============= PHASE 6 — CAMPAIGN SCHEDULER =============
+// A batch of already-queued outreach emails scheduled to send automatically at
+// a future time. Fired by the in-process scheduler tick (no external cron) which
+// reuses the same throttled send path as the manual "send all queued" batch.
+// clientId is a loose optional id (no FK) — matches the loosely-coupled id style
+// used elsewhere (e.g. CadenceEnrollment.campaignCompanyId) and keeps it simple.
+model ScheduledCampaign {
+  id              String    @id @default(cuid())
+  name            String
+  scope           String    // "all" | "client"
+  clientId        String?   // null when scope = "all"
+  sendAt          DateTime
+  intervalSeconds Int       @default(90)
+  jitterSeconds   Int       @default(20)
+  status          String    @default("pending") // pending | running | done | cancelled | failed
+  total           Int       @default(0)
+  sent            Int       @default(0)
+  failed          Int       @default(0)
+  error           String?
+  createdById     String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status, sendAt])
+}
+
+// ============= PHASE 5 — WEEKLY CLIENT REPORTS =============
+// A client-facing weekly recap of outreach activity + results. Auto-generated
+// every Monday for the week that just ended, also generatable on demand, and
+// shareable via a public token (served at /api/public/weekly-report/:token).
+model WeeklyReport {
+  id            String    @id @default(cuid())
+  clientId      String
+  client        Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  weekStart     DateTime  // Monday 00:00 of the covered week
+  weekEnd       DateTime  // Sunday 23:59:59 of the covered week
+
+  // Stats snapshot for the window
+  outreachSent  Int       @default(0)
+  replies       Int       @default(0)
+  jobsAdded     Int       @default(0)
+  followUps     Int       @default(0)
+  interviews    Int       @default(0) // jobs in interviewing/offer touched in window
+  linkedinDone  Int       @default(0) // LinkedinTask marked done in window
+
+  // AI narrative (em-dash-free, client-facing)
+  summary       String    // exec summary paragraph
+  highlights    String    // JSON string[] of wins
+  nextWeek      String?   // JSON string[] of what's planned next
+
+  shareToken    String    @unique
+  viewCount     Int       @default(0)
+  lastViewedAt  DateTime?
+
+  generatedBy   String?   // csmId; null for the Monday auto-run
+  publishedAt   DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([clientId, weekStart])
+  @@index([clientId, weekStart])
+}
+
+// ============= PHASE 4 — LINKEDIN OUTREACH TASKS =============
+// A manual, ToS-safe checklist. We generate tasks, draft the notes, and track a
+// safe daily limit. The CSM/client performs each action by hand on LinkedIn —
+// nothing here automates LinkedIn itself.
+model LinkedinTask {
+  id             String    @id @default(cuid())
+  clientId       String
+  client         Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  jobMatchId     String?
+  jobMatch       JobMatch? @relation(fields: [jobMatchId], references: [id], onDelete: SetNull)
+
+  type           String    @default("connect") // connect | message | follow_up
+  targetName     String
+  targetTitle    String?
+  targetCompany  String?
+  targetLinkedin String?
+
+  connectionNote String?   // <=300 chars, for the connection request
+  firstMessage   String?   // longer intro to send once connected
+
+  status         String    @default("pending") // pending | done | skipped
+  dueDate        DateTime  @default(now())      // the day this task belongs to
+  doneAt         DateTime?
+  notes          String?
+
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([clientId, status])
+  @@index([dueDate, status])
+}
+
+model LinkedinAudit {
+  id            String   @id @default(cuid())
+  clientId      String
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  profileUrl    String
+  currentHeadline String?
+  currentAbout  String?
+
+  // Live-scraped profile snapshot (JSON: ScrapedLinkedinProfile)
+  scrapedProfile String?
+  scrapedAt     DateTime?
+
+  // AI generated rebuild
+  overallScore  Int?     // 0-100
+  newHeadline   String?
+  newAbout      String?
+  newExperience String?  // markdown
+  keywordsAdded String?  // JSON array
+  improvements  String?  // JSON array of improvement points
+
+  status        String   @default("draft") // draft | shared_with_client | completed
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  reports       LinkedinReport[]
+}
+
+model LinkedinReport {
+  id                String   @id @default(cuid())
+  linkedinAuditId   String
+  linkedinAudit     LinkedinAudit @relation(fields: [linkedinAuditId], references: [id], onDelete: Cascade)
+  clientId          String
+  client            Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  shareToken        String   @unique // 32-char URL-safe random
+
+  executiveSummary  String
+  sectionReasoning  String   // JSON: { headline, about, experience } each with { current, whyHurting, recommended, whyWorks }
+  keywordStrategy   String   // narrative paragraph
+
+  viewCount         Int      @default(0)
+  lastViewedAt      DateTime?
+
+  publishedAt       DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model Activity {
+  id          String   @id @default(cuid())
+  clientId    String?
+  client      Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  csmId       String?
+  csm         User?    @relation(fields: [csmId], references: [id], onDelete: SetNull)
+
+  type        String   // outreach_sent | job_added | cv_generated | linkedin_audit | reply_received | call_logged
+  title       String
+  description String?
+  metadata    String?  // JSON
+
+  createdAt   DateTime @default(now())
+}
+
+model DailyReport {
+  id              String   @id @default(cuid())
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  date            DateTime @default(now())
+
+  outreachCount   Int      @default(0)
+  jobsAddedCount  Int      @default(0)
+  repliesCount    Int      @default(0)
+  followUpsCount  Int      @default(0)
+
+  summary         String?  // AI-generated narrative
+  highlights      String?  // JSON array
+
+  createdAt       DateTime @default(now())
+
+  @@index([clientId, date])
+}
+
+model JobScanRun {
+  id          String    @id @default(cuid())
+  clientId    String
+  client      Client    @relation("ClientScanRuns", fields: [clientId], references: [id], onDelete: Cascade)
+  platforms   String    // JSON: ["linkedin","indeed","naukri"]
+  status      String    @default("running")  // running | done | failed
+  rawCount    Int       @default(0)
+  savedCount  Int       @default(0)
+  error       String?
+  startedAt   DateTime  @default(now())
+  finishedAt  DateTime?
+  jobs        JobMatch[]
+}
+
+// Template library for outreach emails — kills repetitive AI calls
+// (follow-ups, per-DM variants). Phase 1: follow-up kinds only.
+model EmailTemplate {
+  id              String   @id @default(cuid())
+  kind            String   // "followup1" | "followup2" | "initial" | "dm_variant"
+  dmCategory      String   @default("generic") // "recruiter" | "hiring_manager" | "director_plus" | "generic"
+  seniorityBand   String   @default("any")     // "early" | "mid" | "senior" | "staff_exec" | "any"
+  name            String   // human-readable label shown in UI picker
+  subjectTemplate String
+  bodyTemplate    String
+  clientId        String?  // null = global default; set = client-specific override
+  isBuiltIn       Boolean  @default(false)     // true for seeded defaults (used by version-bump reseed logic)
+  version         Int      @default(1)         // bump in code when builtin template content changes
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([kind, dmCategory, seniorityBand, clientId])
+  @@index([kind, dmCategory])
+}
+
+// ============= SOP CHECKLIST (Phase 7) =============
+
+model SopItem {
+  id          String     @id @default(cuid())
+  title       String
+  description String?
+  order       Int        @default(0)
+  active      Boolean    @default(true)
+  isBuiltIn   Boolean    @default(false)
+  seedKey     String?    @unique   // stable key for built-in upsert
+  version     Int        @default(1)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  checks      SopCheck[]
+}
+
+model SopCheck {
+  id        String   @id @default(cuid())
+  userId    String
+  sopItemId String
+  sopItem   SopItem  @relation(fields: [sopItemId], references: [id], onDelete: Cascade)
+  day       String   // "YYYY-MM-DD" server-local — daily reset key
+  status    String   @default("done") // "done" | "skipped"
+  doneAt    DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, sopItemId, day])
+  @@index([userId, day])
+}
